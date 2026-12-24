@@ -41,10 +41,10 @@ Environment variable equivalents: `MCP_TRANSPORT`, `MCP_HOST`, `MCP_PORT`, `MCP_
 
 ### Tools
 
-- `get_default_schedule` — Returns the built-in 7-era PRB-style benchmark schedule (`-190000` to `2026`).
+- `get_default_schedule` — Returns a built-in era schedule template (`preset`: `"prb_standard"` for the 7-era PRB-style schedule from `-190000` to `2026`, or `"early_agriculture_20k"` for the 8-era schedule with Early Agriculture spanning `-20000` to `-2500` and a Bronze & Iron Age transition).
 - `compute_single_era_births` — Computes exponential growth rate `r_k` and integrated births `B_k` for one era given `p_start`, `p_end`, `duration_years`, and either `birth_rate` (annual per person) or `life_expectancy` (fallback `b ≈ 1 / e_0`).
-- `estimate_population` — Runs the deterministic piecewise-exponential calculation across contiguous `eras` (or the default PRB-style schedule when omitted).
-- `run_population_monte_carlo` — Runs Monte Carlo uncertainty propagation (`n_samples` in `[100, 200000]`, `seed >= 0`) and reports mean, median, 50%/90% credible intervals, and per-era `R²` variance-share sensitivity.
+- `estimate_population` — Runs the deterministic piecewise-exponential calculation across contiguous `eras` (or the selected `preset` when `eras` is omitted).
+- `run_population_monte_carlo` — Runs Monte Carlo uncertainty propagation (`n_samples` in `[100, 200000]`, `seed >= 0`) over `eras` or the selected `preset` and reports mean, median, 50%/90% credible intervals, and per-era `R²` variance-share sensitivity.
 
 ### Resources
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.requests import Request
@@ -213,12 +213,18 @@ class MonteCarloResult(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _resolve_eras(eras: Optional[List[EraInput]]) -> tuple[List[chp.HistoricalEra], bool]:
-    """Converts validated EraInput list to domain objects or falls back to default schedule."""
+PresetName = Literal["prb_standard", "early_agriculture_20k"]
+
+
+def _resolve_eras(
+    eras: Optional[List[EraInput]],
+    preset: PresetName = "prb_standard",
+) -> tuple[List[chp.HistoricalEra], bool]:
+    """Converts validated EraInput list to domain objects or loads the selected preset schedule."""
     if eras is None:
-        return chp.build_standard_prb_style_schedule(), True
+        return chp.SCHEDULE_PRESETS[preset](), True
     if not eras:
-        raise ToolError("`eras` cannot be empty. Omit `eras` to use the default PRB-style schedule.")
+        raise ToolError("`eras` cannot be empty. Omit `eras` to use a built-in preset schedule.")
     domain_eras = [e.to_domain() for e in eras]
     for idx in range(1, len(domain_eras)):
         prev_era = domain_eras[idx - 1]
@@ -244,8 +250,9 @@ mcp = MCPServer(
         "demographic era discretization."
     ),
     instructions=(
-        "Use `get_default_schedule` to inspect the benchmark PRB-style 7-era schedule "
-        "(190,000 BCE to 2026 CE), `estimate_population` for deterministic N_ever/N_dead "
+        "Use `get_default_schedule` to inspect built-in presets (`prb_standard` 7-era "
+        "benchmark or `early_agriculture_20k` 8-era schedule with Early Agriculture from "
+        "20,000 BCE to 2,500 BCE), `estimate_population` for deterministic N_ever/N_dead "
         "estimates, `run_population_monte_carlo` for credible intervals and R^2 sensitivity, "
         "and `compute_single_era_births` for isolated era integrals. "
         "Note: `birth_rate` is annual births per person (e.g., 0.050 = 50 per 1,000), "
@@ -267,16 +274,26 @@ def get_mathematical_framework() -> str:
 
 
 @mcp.tool(
-    title="Get Default PRB-Style Era Schedule",
+    title="Get Built-In Era Schedule Preset",
     description=(
-        "Returns the built-in 7-era benchmark schedule inspired by Population Reference Bureau "
-        "(PRB) assumptions (~190,000 BCE origin through 2026 CE). Use its output as a template "
-        "to inspect or customize parameters before calling `estimate_population` or "
-        "`run_population_monte_carlo`."
+        "Returns a built-in era schedule preset. Available presets: "
+        "`prb_standard` (7-era PRB-style benchmark, 190,000 BCE–2026 CE) and "
+        "`early_agriculture_20k` (8-era schedule with Early Agriculture 20,000–2,500 BCE, "
+        "re-anchored at 3M → 50M → 300M, plus Bronze & Iron Age transition)."
     ),
 )
-def get_default_schedule() -> List[EraInput]:
-    """Returns the standard PRB-style historical era schedule."""
+def get_default_schedule(
+    preset: Annotated[
+        PresetName,
+        Field(
+            description=(
+                "Built-in schedule preset to return: 'prb_standard' (default 7-era PRB-style) "
+                "or 'early_agriculture_20k' (8-era schedule with Early Agriculture 20k–2.5k BCE)."
+            )
+        ),
+    ] = "prb_standard",
+) -> List[EraInput]:
+    """Returns the selected built-in historical era schedule."""
     return [
         EraInput(
             name=era.name,
@@ -289,7 +306,7 @@ def get_default_schedule() -> List[EraInput]:
             pop_rel_sd=era.pop_rel_sd,
             birth_rate_sd=era.birth_rate_sd,
         )
-        for era in chp.build_standard_prb_style_schedule()
+        for era in chp.SCHEDULE_PRESETS[preset]()
     ]
 
 
@@ -378,7 +395,7 @@ def compute_single_era_births(
     description=(
         "Runs the deterministic piecewise-exponential calculation across sequential, contiguous "
         "historical eras to estimate total humans ever born (N_ever), total ever died (N_dead), "
-        "and the fraction currently alive. Omit `eras` to use the built-in PRB-style benchmark."
+        "and the fraction currently alive. Omit `eras` to use a built-in `preset`."
     ),
 )
 def estimate_population(
@@ -388,13 +405,23 @@ def estimate_population(
             description=(
                 "Ordered list of contiguous HistoricalEra definitions where each era's "
                 "`start_year` equals the previous era's `end_year`. Omit (null) to run with "
-                "the built-in PRB-style 7-era benchmark schedule."
+                "the built-in schedule selected by `preset`."
             )
         ),
     ] = None,
+    preset: Annotated[
+        PresetName,
+        Field(
+            description=(
+                "Built-in schedule preset used when `eras` is omitted: 'prb_standard' "
+                "(default 7-era PRB-style) or 'early_agriculture_20k' (8-era schedule with "
+                "Early Agriculture 20,000–2,500 BCE)."
+            )
+        ),
+    ] = "prb_standard",
 ) -> EstimateResult:
     """Runs deterministic piecewise-exponential cumulative population estimation."""
-    domain_eras, used_default = _resolve_eras(eras)
+    domain_eras, used_default = _resolve_eras(eras, preset=preset)
     raw = chp.estimate_cumulative_population(domain_eras)
 
     breakdown = [
@@ -442,10 +469,20 @@ def run_population_monte_carlo(
         Field(
             description=(
                 "Ordered list of contiguous HistoricalEra definitions including `pop_rel_sd` and "
-                "`birth_rate_sd` priors. Omit (null) to use the built-in PRB-style benchmark schedule."
+                "`birth_rate_sd` priors. Omit (null) to use the built-in schedule selected by `preset`."
             )
         ),
     ] = None,
+    preset: Annotated[
+        PresetName,
+        Field(
+            description=(
+                "Built-in schedule preset used when `eras` is omitted: 'prb_standard' "
+                "(default 7-era PRB-style) or 'early_agriculture_20k' (8-era schedule with "
+                "Early Agriculture 20,000–2,500 BCE)."
+            )
+        ),
+    ] = "prb_standard",
     n_samples: Annotated[
         int,
         Field(
@@ -463,7 +500,7 @@ def run_population_monte_carlo(
     ] = 42,
 ) -> MonteCarloResult:
     """Executes Monte Carlo uncertainty propagation and sensitivity analysis."""
-    domain_eras, used_default = _resolve_eras(eras)
+    domain_eras, used_default = _resolve_eras(eras, preset=preset)
     raw = chp.run_monte_carlo(domain_eras, n_samples=n_samples, seed=seed)
     ci_50 = raw["ci_50"]
     ci_90 = raw["ci_90"]

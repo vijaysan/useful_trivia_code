@@ -331,6 +331,56 @@ def build_standard_prb_style_schedule() -> List[HistoricalEra]:
     ]
 
 
+def build_early_agriculture_20k_schedule() -> List[HistoricalEra]:
+    """
+    Constructs an 8-era schedule where Early Agriculture spans 20,000 BCE to
+    2,500 BCE with re-anchored historical population estimates (3M at 20,000 BCE,
+    50M at 2,500 BCE, 300M at 1 CE) and a Bronze & Iron Age transition era
+    (2,500 BCE to 1 CE, crude birth rate 60 per 1,000).
+    """
+    base = build_standard_prb_style_schedule()
+    return [
+        base[0],  # Early Homo sapiens (-190,000 to -50,000)
+        HistoricalEra(
+            name="Upper Paleolithic",
+            start_year=-50_000,
+            end_year=-20_000,
+            start_pop=2_000_000,
+            end_pop=3_000_000,
+            birth_rate=0.080,
+            pop_rel_sd=0.35,
+            birth_rate_sd=0.012,
+        ),
+        HistoricalEra(
+            name="Early Agriculture",
+            start_year=-20_000,
+            end_year=-2_500,
+            start_pop=3_000_000,
+            end_pop=50_000_000,
+            birth_rate=0.080,
+            pop_rel_sd=0.25,
+            birth_rate_sd=0.010,
+        ),
+        HistoricalEra(
+            name="Bronze & Iron Age",
+            start_year=-2_500,
+            end_year=1,
+            start_pop=50_000_000,
+            end_pop=300_000_000,
+            birth_rate=0.060,
+            pop_rel_sd=0.20,
+            birth_rate_sd=0.008,
+        ),
+        *base[3:],  # Classical & Medieval through Modern Era
+    ]
+
+
+SCHEDULE_PRESETS = {
+    "prb_standard": build_standard_prb_style_schedule,
+    "early_agriculture_20k": build_early_agriculture_20k_schedule,
+}
+
+
 if __name__ == "__main__":
     schedule = build_standard_prb_style_schedule()
     results = estimate_cumulative_population(schedule)
