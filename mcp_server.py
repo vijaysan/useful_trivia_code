@@ -18,7 +18,6 @@ over HTTP transports.
 from __future__ import annotations
 
 import argparse
-import math
 import os
 from typing import Annotated, List, Literal, Optional
 
@@ -186,6 +185,27 @@ class EstimateResult(BaseModel):
     breakdown: List[EraBreakdownRow] = Field(description="Ordered per-era calculation breakdown.")
 
 
+class PopulationAtYearResult(BaseModel):
+    """Estimated living population and cumulative totals at a specific year."""
+
+    year: float = Field(description="Requested year on the astronomical/CE timeline (negative for BCE).")
+    era: str = Field(description="Name of the historical era containing `year`.")
+    era_years: str = Field(description="Year range of the matching era.")
+    era_start_pop: float = Field(description="Anchor population at the start of the matching era.")
+    era_end_pop: float = Field(description="Anchor population at the end of the matching era.")
+    growth_rate_per_year: float = Field(description="Instantaneous annual exponential growth rate r_k.")
+    growth_rate_pct_per_year: float = Field(description="Annual exponential growth rate as a percentage.")
+    birth_rate_per_1000: float = Field(description="Annual crude birth rate expressed per 1,000 people.")
+    population: float = Field(description="Interpolated living human population P(year).")
+    population_millions: float = Field(description="Interpolated living human population in millions.")
+    population_billions: float = Field(description="Interpolated living human population in billions.")
+    cumulative_births: float = Field(description="Cumulative humans ever born up to `year`.")
+    cumulative_births_billions: float = Field(description="Cumulative humans ever born up to `year`, in billions.")
+    cumulative_dead: float = Field(description="Cumulative humans ever died up to `year`.")
+    cumulative_dead_billions: float = Field(description="Cumulative humans ever died up to `year`, in billions.")
+    used_default_schedule: bool = Field(description="True if a built-in preset schedule was used.")
+
+
 class MonteCarloResult(BaseModel):
     """Monte Carlo uncertainty and variance-share sensitivity results."""
 
@@ -226,14 +246,10 @@ def _resolve_eras(
     if not eras:
         raise ToolError("`eras` cannot be empty. Omit `eras` to use a built-in preset schedule.")
     domain_eras = [e.to_domain() for e in eras]
-    for idx in range(1, len(domain_eras)):
-        prev_era = domain_eras[idx - 1]
-        cur_era = domain_eras[idx]
-        if not math.isclose(cur_era.start_year, prev_era.end_year, rel_tol=1e-9, abs_tol=1e-9):
-            raise ToolError(
-                f"Discontinuity between '{prev_era.name}' end_year ({prev_era.end_year}) "
-                f"and '{cur_era.name}' start_year ({cur_era.start_year})."
-            )
+    try:
+        chp._validate_eras(domain_eras)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
     return domain_eras, False
 
 
@@ -252,11 +268,12 @@ mcp = MCPServer(
     instructions=(
         "Use `get_default_schedule` to inspect built-in presets (`prb_standard` 7-era "
         "benchmark or `early_agriculture_20k` 8-era schedule with Early Agriculture from "
-        "20,000 BCE to 2,500 BCE), `estimate_population` for deterministic N_ever/N_dead "
-        "estimates, `run_population_monte_carlo` for credible intervals and R^2 sensitivity, "
-        "and `compute_single_era_births` for isolated era integrals. "
-        "Note: `birth_rate` is annual births per person (e.g., 0.050 = 50 per 1,000), "
-        "and negative years denote BCE."
+        "20,000 BCE to 2,500 BCE), `estimate_population_at_year` for the interpolated living "
+        "population P(year) and cumulative totals at a specific year, `estimate_population` "
+        "for deterministic N_ever/N_dead estimates, `run_population_monte_carlo` for credible "
+        "intervals and R^2 sensitivity, and `compute_single_era_births` for isolated era "
+        "integrals. Note: `birth_rate` is annual births per person (e.g., 0.050 = 50 per "
+        "1,000), and negative years denote BCE."
     ),
     version="1.0.0",
 )
@@ -387,6 +404,76 @@ def compute_single_era_births(
         era_births=b_total,
         era_births_billions=b_total / 1e9,
         used_stationary_approximation=used_stationary,
+    )
+
+
+@mcp.tool(
+    title="Estimate Population at a Specific Year",
+    description=(
+        "Interpolates the estimated living human population P(year) and cumulative births/deaths "
+        "up to `year` (negative for BCE, e.g. -3000 for 3000 BCE) using the piecewise-exponential "
+        "model across contiguous historical eras. Omit `eras` to use a built-in `preset`."
+    ),
+)
+def estimate_population_at_year(
+    year: Annotated[
+        float,
+        Field(
+            description=(
+                "Target year on the astronomical/CE timeline. Use negative values for BCE "
+                "(e.g., -3000 for 3000 BCE, 1 for 1 CE, 1950 for 1950 CE)."
+            ),
+            examples=[-3000],
+        ),
+    ],
+    eras: Annotated[
+        Optional[List[EraInput]],
+        Field(
+            description=(
+                "Ordered list of contiguous HistoricalEra definitions. Omit (null) to use the "
+                "built-in schedule selected by `preset`."
+            )
+        ),
+    ] = None,
+    preset: Annotated[
+        PresetName,
+        Field(
+            description=(
+                "Built-in schedule preset used when `eras` is omitted: 'prb_standard' "
+                "(default 7-era PRB-style) or 'early_agriculture_20k' (8-era schedule with "
+                "Early Agriculture 20,000–2,500 BCE)."
+            )
+        ),
+    ] = "prb_standard",
+) -> PopulationAtYearResult:
+    """Estimates living population and cumulative births/deaths at `year`."""
+    domain_eras, used_default = _resolve_eras(eras, preset=preset)
+    try:
+        raw = chp.estimate_population_at_year(domain_eras, year=year)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+    pop = float(raw["population"])
+    cum_births = float(raw["cumulative_births"])
+    cum_dead = float(raw["cumulative_dead"])
+
+    return PopulationAtYearResult(
+        year=float(raw["year"]),
+        era=str(raw["era"]),
+        era_years=str(raw["era_years"]),
+        era_start_pop=float(raw["era_start_pop"]),
+        era_end_pop=float(raw["era_end_pop"]),
+        growth_rate_per_year=float(raw["growth_rate_per_year"]),
+        growth_rate_pct_per_year=float(raw["growth_rate_pct_per_year"]),
+        birth_rate_per_1000=float(raw["birth_rate_per_1000"]),
+        population=pop,
+        population_millions=pop / 1e6,
+        population_billions=pop / 1e9,
+        cumulative_births=cum_births,
+        cumulative_births_billions=cum_births / 1e9,
+        cumulative_dead=cum_dead,
+        cumulative_dead_billions=cum_dead / 1e9,
+        used_default_schedule=used_default,
     )
 
 
@@ -532,6 +619,7 @@ async def health_check(_request: Request) -> JSONResponse:
             "tools": [
                 "get_default_schedule",
                 "compute_single_era_births",
+                "estimate_population_at_year",
                 "estimate_population",
                 "run_population_monte_carlo",
             ],
