@@ -122,6 +122,35 @@ def compute_era_births(
     return r_k, b_k_total
 
 
+def _validate_eras(eras: List[HistoricalEra]) -> None:
+    """Validates non-emptiness, per-era bounds, and year/population continuity."""
+    if not eras:
+        raise ValueError("At least one HistoricalEra must be provided.")
+
+    for idx, era in enumerate(eras):
+        if era.end_year <= era.start_year:
+            raise ValueError(
+                f"Era '{era.name}': end_year ({era.end_year}) must be > start_year ({era.start_year})."
+            )
+        if era.start_pop <= 0 or era.end_pop <= 0:
+            raise ValueError(
+                f"Era '{era.name}': anchor populations start_pop and end_pop must be strictly positive."
+            )
+        era.resolved_birth_rate()
+        if idx > 0:
+            prev = eras[idx - 1]
+            if not math.isclose(era.start_year, prev.end_year, rel_tol=1e-9, abs_tol=1e-9):
+                raise ValueError(
+                    f"Discontinuity between '{prev.name}' end ({prev.end_year}) "
+                    f"and '{era.name}' start ({era.start_year})."
+                )
+            if not math.isclose(era.start_pop, prev.end_pop, rel_tol=1e-9, abs_tol=1e-9):
+                raise ValueError(
+                    f"Population discontinuity between '{prev.name}' end_pop ({prev.end_pop}) "
+                    f"and '{era.name}' start_pop ({era.start_pop})."
+                )
+
+
 def estimate_cumulative_population(eras: List[HistoricalEra]) -> Dict[str, object]:
     """
     Runs the deterministic piecewise-exponential calculation across sequential eras.
@@ -136,20 +165,13 @@ def estimate_cumulative_population(eras: List[HistoricalEra]) -> Dict[str, objec
     dict
         Summary metrics including N_ever, N_dead, alive_ratio, and per-era breakdown.
     """
-    if not eras:
-        raise ValueError("At least one HistoricalEra must be provided.")
+    _validate_eras(eras)
 
     p_0 = eras[0].start_pop
     cumulative_births = p_0
     breakdown = []
 
-    for idx, era in enumerate(eras):
-        if idx > 0 and not math.isclose(era.start_year, eras[idx - 1].end_year, rel_tol=1e-9):
-            raise ValueError(
-                f"Discontinuity between '{eras[idx - 1].name}' end ({eras[idx - 1].end_year}) "
-                f"and '{era.name}' start ({era.start_year})."
-            )
-
+    for era in eras:
         dt = era.end_year - era.start_year
         b_rate = era.resolved_birth_rate()
         r_k, era_births = compute_era_births(era.start_pop, era.end_pop, dt, b_rate)
@@ -179,6 +201,62 @@ def estimate_cumulative_population(eras: List[HistoricalEra]) -> Dict[str, objec
     }
 
 
+def estimate_population_at_year(
+    eras: List[HistoricalEra],
+    year: float,
+) -> Dict[str, object]:
+    """
+    Interpolates the living population P(year) and cumulative births/deaths up to
+    `year` using the piecewise-exponential model across contiguous eras.
+    """
+    _validate_eras(eras)
+
+    start_min = eras[0].start_year
+    end_max = eras[-1].end_year
+    if year < start_min or year > end_max:
+        raise ValueError(
+            f"Year {year} is outside the schedule range [{start_min}, {end_max}]."
+        )
+
+    cumulative_births = eras[0].start_pop
+    for era in eras:
+        dt = era.end_year - era.start_year
+        b_rate = era.resolved_birth_rate()
+        r_k, era_births = compute_era_births(era.start_pop, era.end_pop, dt, b_rate)
+
+        if year > era.end_year:
+            cumulative_births += era_births
+            continue
+
+        elapsed = year - era.start_year
+        if math.isclose(year, era.start_year, rel_tol=1e-12, abs_tol=1e-12):
+            pop_at_year = era.start_pop
+            partial_births = 0.0
+        elif math.isclose(year, era.end_year, rel_tol=1e-12, abs_tol=1e-12):
+            pop_at_year = era.end_pop
+            partial_births = era_births
+        else:
+            pop_at_year = era.start_pop * math.exp(r_k * elapsed)
+            _, partial_births = compute_era_births(era.start_pop, pop_at_year, elapsed, b_rate)
+
+        total_births_at_year = cumulative_births + partial_births
+        return {
+            "year": float(year),
+            "era": era.name,
+            "era_years": f"{int(era.start_year)} to {int(era.end_year)}",
+            "era_start_pop": era.start_pop,
+            "era_end_pop": era.end_pop,
+            "growth_rate_per_year": r_k,
+            "growth_rate_pct_per_year": r_k * 100.0,
+            "birth_rate_per_1000": b_rate * 1000.0,
+            "population": pop_at_year,
+            "cumulative_births": total_births_at_year,
+            "cumulative_dead": total_births_at_year - pop_at_year,
+        }
+
+    raise RuntimeError(f"Failed to locate era for year {year}.")
+
+
 def run_monte_carlo(
     eras: List[HistoricalEra],
     n_samples: int = 10_000,
@@ -191,6 +269,7 @@ def run_monte_carlo(
     Crude birth rates are sampled from truncated normal distributions (>= 0).
     Also computes first-order sensitivity (correlation of each era's births with N_ever).
     """
+    _validate_eras(eras)
     rng = np.random.default_rng(seed)
     n_eras = len(eras)
 
@@ -214,7 +293,7 @@ def run_monte_carlo(
         # Sample birth rate for era k
         b_samples = np.clip(
             rng.normal(loc=base_b, scale=era.birth_rate_sd, size=n_samples),
-            a_min=1e-5,
+            a_min=0.0,
             a_max=None,
         )
 
